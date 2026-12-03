@@ -71,7 +71,7 @@ jobs:
 
       - name: Install
         id: install
-        run: pip install --quiet httpx pytest
+        run: pip install --quiet "httpx[http2]" pytest
 
       - name: Prove the checker still fires
         id: tests
