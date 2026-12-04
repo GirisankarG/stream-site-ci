@@ -1,0 +1,96 @@
+# Hourly: when one of the source's hosts dies, find where the same files are and
+# ship the move (data/stream_host_moves.json; site/build.py and player.js apply it).
+#
+# 2026-12-04: Cloudflare suspended two of the source's file hosts an hour apart,
+# plus four of its segment hosts. Each time Direct went down for every title on
+# them and the pages fell over to Server 1, and the daily liveness mail alone
+# fixed nothing. The daily sync runs the same step, but twice a day is half a
+# day of Direct down. This deploys only when a move was found.
+#
+# Public logs: counts only, host names blanked; the source's hosts are private.
+name: host-moves
+
+on:
+  schedule:
+    - cron: '50 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  moves:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the code and its data
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.CODE_REPO }}
+          ssh-key: ${{ secrets.SYNC_DEPLOY_KEY }}
+          path: code
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install --quiet httpx
+
+      - name: Dead hosts and where their files went
+        id: find
+        working-directory: code
+        run: |
+          python -u scripts/find_host_moves.py > "$RUNNER_TEMP/moves.log" 2>&1 || true
+          sed -E 's/[a-z0-9.-]+\.[a-z]{2,}/<host>/g' "$RUNNER_TEMP/moves.log"
+          if git diff --quiet -- data/stream_host_moves.json; then echo "ship=0" >> "$GITHUB_OUTPUT"; else echo "ship=1" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build and deploy, pages only, every guard on
+        id: deploy
+        if: steps.find.outputs.ship == '1'
+        working-directory: code
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROXY_SECRET: ${{ secrets.PROXY_SECRET }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          EPISODE_URL_KEY: ${{ secrets.EPISODE_URL_KEY }}
+          PYTHON: python
+        run: |
+          set +e
+          bash deploy.sh > "$RUNNER_TEMP/deploy.log" 2>&1
+          rc=$?
+          set -e
+          grep -E '^==>|REFUSED|FAILED|WRONG|built [0-9]+ URLs' "$RUNNER_TEMP/deploy.log" | sed -E 's#https?://[^ ]*#<url>#g' | tail -30 || true
+          echo "exit $rc"
+          exit $rc
+
+      - name: Push the moves back
+        if: steps.deploy.outcome == 'success'
+        working-directory: code
+        run: |
+          git config user.name "flixshows-sync"
+          git config user.email "sync@flixshows.me"
+          git add -- data/stream_host_moves.json
+          git commit -q -m "Host moves $(date -u +%FT%H:%MZ): the source moved files off a dead host" -m "[skip ci]"
+          for i in 1 2 3; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            sleep 10
+          done
+          exit 1
+
+      - name: Report
+        if: steps.find.outputs.ship == '1' || failure()
+        env:
+          STEPS_JSON: ${{ toJSON(steps) }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+        run: python scripts/report.py --suite "Host moves"
