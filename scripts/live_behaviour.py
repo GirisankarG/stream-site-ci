@@ -110,7 +110,8 @@ PHONE_CAPS_JS = """() => { const caps = [...document.querySelectorAll('.rail .ca
   return {caps: caps.length, bad: bad.length}; }"""
 
 HERO_JS = """() => { const v = document.querySelector('.hero-video'), c = navigator.connection || {};
-  return {gates: {wide: innerWidth >= 760, hover: matchMedia('(hover:hover)').matches,
+  return {trailers: document.querySelectorAll('.hero-bg[data-trailer]').length,
+          gates: {wide: innerWidth >= 760, hover: matchMedia('(hover:hover)').matches,
                   motion_ok: !matchMedia('(prefers-reduced-motion: reduce)').matches,
                   save_data_off: !c.saveData, net_4g: c.effectiveType === '4g'},
           mounted: !!v, host: v ? new URL(v.src).host : null,
@@ -177,7 +178,7 @@ STEP_JS = """async () => {
     if (t.scrollLeft > 0 && t.scrollLeft === last) break;
     last = t.scrollLeft;
   }
-  return {pitch, scrollLeft: t.scrollLeft};
+  return {pitch, scrollLeft: t.scrollLeft, max: t.scrollWidth - t.clientWidth};
 }"""
 
 
@@ -210,7 +211,9 @@ def judge(m: dict) -> list[str]:
             P.append("clicking a right arrow did not move the track at all")
         elif pitch <= 0:
             P.append(f"card pitch measured as {pitch}px, so card stepping could not be judged")
-        elif abs(sl - round(sl / pitch) * pitch) > 1:
+        # The track's end is a right landing whatever its offset: a 13-card rail at
+        # 1366px reaches it in one step, at 1110px of 1110 (live, 2026-12-07).
+        elif abs(sl - round(sl / pitch) * pitch) > 1 and abs(sl - (st.get("max") or -9)) > 1:
             P.append(f"the right arrow scrolled to {sl}px, not a multiple of the {pitch}px card "
                      "pitch: it leaves a part card against the edge instead of stepping whole cards")
 
@@ -244,6 +247,8 @@ def judge(m: dict) -> list[str]:
     if off:
         P.append(f"hero trailer not checked: the runner fails its gate(s) {off}, so the "
                  "trailer correctly refused. Fix the runner's browser profile, not the site")
+    elif not h.get("mounted") and h.get("trailers") == 0:
+        pass    # no slide carries a trailer today: data, judged nowhere else, not the feature
     elif not h.get("mounted"):
         P.append("hero trailer never mounted although all five of its gates pass")
     else:
@@ -266,7 +271,7 @@ def judge(m: dict) -> list[str]:
         if not m.get("trailer_button"):
             P.append("interstellar-2014 has no #trailer button, though it is the fixture that has a trailer")
         elif not m.get("trailer_iframes"):
-            P.append("clicking #trailer mounted no iframe in #frame")
+            P.append("clicking #trailer mounted no iframe in the #tdlg overlay (or #frame)")
         else:
             pol = m.get("trailer_referrerpolicy")
             if pol not in REFERRER_OK:
@@ -426,15 +431,7 @@ def measure() -> dict:
                       " if (b) b.focus({preventScroll: true}); })()")
         m["home_title"] = page.title()
         m["sa_event"] = poll(page, "typeof window.sa_event", lambda v: v == "function", 50, 200)
-        # Up to 45s. Today the trailer mounts only after window load, so it waits
-        # on every subresource on the page. Window load took 12.9s and 21.1s on two
-        # runs from a congested laptop (load average 32, a dozen sessions on one
-        # link), which is that machine, not a visitor; it was enough to make an 8s
-        # window started at DOMContentLoaded read a working trailer as never
-        # mounted. The next build gates it on the first backdrop instead.
-        m["hero"] = poll(page, HERO_JS, lambda v: v["mounted"], 225, 200)
         m["referrer_policy"] = home_resp.headers.get("referrer-policy") if home_resp else None
-        m["hero_frame_text"] = youtube_text(page)
         page.wait_for_timeout(1500)            # let the rail and search scripts initialise
         m["rails"] = page.evaluate(RAILS_JS)
         m["step"] = page.evaluate(STEP_JS)
@@ -478,6 +475,26 @@ def measure() -> dict:
             page.wait_for_timeout(200)
         m["search_results"] = last
         m["search_tiers"] = dict(tiers)
+
+        # The hero trailer last on this page: once it plays it shares the line with
+        # everything after it, and on a slow line it held the hovered card's
+        # backdrop past the peek window (3 of 3 runs, 2026-12-07; pausing it did
+        # not stop YouTube buffering). Only a slide with a trailer can mount one,
+        # and on 2026-12-07 that was the sixth of six: its dot moves there and
+        # holds the rotation for 20 s, then focus inside the slide holds it for
+        # the read. Up to 45 s: it mounts after the first backdrop and an idle
+        # callback, which a congested laptop has taken over 20 s to reach.
+        k = page.evaluate("(() => { const s = [...document.querySelectorAll('.hero-track > *')];"
+                          " const k = s.findIndex(x => x.querySelector('.hero-bg[data-trailer]'));"
+                          " const d = document.querySelectorAll('.hero-dot')[k];"
+                          " if (k > 0 && d) d.click(); return k; })()")
+        if k and k > 0:
+            poll(page, f"!document.querySelectorAll('.hero-track > *')[{k}].hasAttribute('inert')",
+                 bool, 30, 100)
+        page.evaluate("(() => { const b = document.querySelector('.hero:not([inert]) .btn-primary');"
+                      " if (b) b.focus({preventScroll: true}); })()")
+        m["hero"] = poll(page, HERO_JS, lambda v: v["mounted"], 225, 200)
+        m["hero_frame_text"] = youtube_text(page)
         m["home_errors"] = list(errors)
 
         # ---- a movie watch page
@@ -511,10 +528,12 @@ def measure() -> dict:
         if m["trailer_button"]:
             page.click("#trailer")
             try:
-                page.wait_for_selector("#frame iframe", timeout=10000)
-                m["trailer_iframes"] = page.evaluate("document.querySelectorAll('#frame iframe').length")
+                # An overlay (#tdlg) since 04c87d2, 2026-11-11; #frame before it.
+                q = "#tdlg iframe, #frame iframe"
+                page.wait_for_selector(q, timeout=10000)
+                m["trailer_iframes"] = page.evaluate(f"document.querySelectorAll('{q}').length")
                 m["trailer_referrerpolicy"] = page.evaluate(
-                    "document.querySelector('#frame iframe').getAttribute('referrerpolicy')")
+                    f"document.querySelector('{q}').getAttribute('referrerpolicy')")
                 m["trailer_frame_text"] = youtube_text(page)
             except Exception:                                    # noqa: BLE001
                 m["trailer_iframes"] = 0     # judged below: the click mounted nothing

@@ -65,6 +65,12 @@ def test_subpixel_landing_on_a_card_boundary_passes():
     assert B.judge(m(step={"pitch": 188, "scrollLeft": 1316.5})) == []
 
 
+def test_arrow_that_reaches_the_track_end_passes():
+    """A short rail ends off the card grid; one press there lands at its end."""
+    assert B.judge(m(step={"pitch": 188, "scrollLeft": 1110, "max": 1110})) == []
+    assert any("not a multiple" in p for p in B.judge(m(step={"pitch": 188, "scrollLeft": 1000, "max": 1110})))
+
+
 def test_missing_dots_and_enabled_left_arrow_fire():
     probs = B.judge(m(rails={"dots_empty": 3, "left_enabled_at_start": 2}))
     assert any("no dots" in p for p in probs) and any("ENABLED left arrow" in p for p in probs)
@@ -112,6 +118,11 @@ def test_trailer_that_mounted_but_never_played_passes():
 
 def test_trailer_that_never_mounted_fires():
     assert any("never mounted" in p for p in B.judge(hero(mounted=False, host=None, muted=None)))
+
+
+def test_no_slide_with_a_trailer_is_not_the_feature_failing():
+    assert B.judge(hero(mounted=False, host=None, muted=None, trailers=0)) == []
+    assert any("never mounted" in p for p in B.judge(hero(mounted=False, host=None, muted=None, trailers=1)))
 
 
 def test_a_gate_the_runner_fails_names_the_runner_not_the_site():
