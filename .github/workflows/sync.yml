@@ -94,11 +94,23 @@ jobs:
           echo "exit $rc"
           exit $rc
 
+      # The home page ranks and rotates on TMDB's popularity, which nothing refreshed after
+      # 2026-10-28, so Trending, Popular and the Top 10s stood still (Arun, 2026-12-08: "our
+      # landing does not get update"). --pop changes only popularity, backdrop and origin, keeps
+      # a title's old record when TMDB fails it, and replaces the file whole; a failed run here
+      # leaves yesterday's file and never stops the sync.
+      - name: Today's popularity, for the home page
+        continue-on-error: true
+        working-directory: code
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: timeout 1200 python -u scripts/tmdb_meta.py --pop 2>&1 | grep -E '^wrote|held|Error' || true
+
       - name: Anything to ship
         id: changed
         working-directory: code
         run: |
-          if git diff --quiet -- data/catalog.json data/subs.json.gz data/stream_host_moves.json; then
+          if git diff --quiet -- data/catalog.json data/subs.json.gz data/stream_host_moves.json data/tmdb_meta.json; then
             echo "nothing new today"; echo "ship=0" >> "$GITHUB_OUTPUT"
           else
             git diff --stat -- data/ | tail -1; echo "ship=1" >> "$GITHUB_OUTPUT"
