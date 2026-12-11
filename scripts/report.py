@@ -111,7 +111,11 @@ def failed_steps(steps: dict[str, str]) -> list[str]:
         if sid in HINTS:
             line += f". {HINTS[sid]}"
         out.append(line)
-    if skipped:
+    # Skips are a consequence only of a failure. With none, they were chosen: the sync's
+    # "Anything to ship" skips deploy, push-data, indexnow and room when a run before it
+    # already shipped the day (2026-12-11 19:58Z, after a manual 19:01Z run), and that
+    # reported "Daily sync: 4 later step(s) skipped" as a failure.
+    if skipped and out:
         out.append(f"{len(skipped)} later step(s) skipped as a result: {', '.join(skipped)}")
     return out
 
