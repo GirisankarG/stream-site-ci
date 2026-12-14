@@ -109,14 +109,25 @@ PHONE_CAPS_JS = """() => { const caps = [...document.querySelectorAll('.rail .ca
     return cs.display !== 'block' || r.height < 14 || r.bottom > k.bottom + 1 || !c.textContent.trim(); });
   return {caps: caps.length, bad: bad.length}; }"""
 
-HERO_JS = """() => { const v = document.querySelector('.hero-video'), c = navigator.connection || {};
+# Every hero frame the page ever mounted, recorded as it is added. The site drops the frame
+# when YouTube answers onError, and on 12-14 01:22Z YouTube showed the runner's datacenter
+# IP "Sign in to confirm you're not a bot": the frame came and went before the poll looked,
+# and the check read the site's correct reaction as "never mounted".
+HERO_SEEN_JS = """window.__heroSeen = [];
+new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => {
+  if (n.nodeType === 1 && n.classList.contains('hero-video'))
+    window.__heroSeen.push({src: n.src, aria_hidden: n.getAttribute('aria-hidden')});
+}))).observe(document, {childList: true, subtree: true});"""
+
+HERO_JS = """() => { const f = document.querySelector('.hero-video'), c = navigator.connection || {};
+  const v = f ? {src: f.src, aria_hidden: f.getAttribute('aria-hidden')} : (window.__heroSeen || []).slice(-1)[0];
   return {trailers: document.querySelectorAll('.hero-bg[data-trailer]').length,
           gates: {wide: innerWidth >= 760, hover: matchMedia('(hover:hover)').matches,
                   motion_ok: !matchMedia('(prefers-reduced-motion: reduce)').matches,
                   save_data_off: !c.saveData, net_4g: c.effectiveType === '4g'},
           mounted: !!v, host: v ? new URL(v.src).host : null,
           muted: v ? /[?&]mute=1/.test(v.src) : null,
-          aria_hidden: v ? v.getAttribute('aria-hidden') : null}; }"""
+          aria_hidden: v ? v.aria_hidden : null}; }"""
 
 HIDDEN_JS = """() => [...document.querySelectorAll('[hidden]')]
   .filter(e => getComputedStyle(e).display !== 'none')
@@ -414,6 +425,7 @@ def measure() -> dict:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport=VIEWPORT)
+        page.add_init_script(HERO_SEEN_JS)
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)[:160]))
 
