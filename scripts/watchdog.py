@@ -108,6 +108,22 @@ def judge(wf: str, step_name: str, limit_h: float, run: dict | None,
     return probs
 
 
+def pick(runs: list[dict], steps_of, step_name: str) -> tuple[dict | None, list[dict] | None]:
+    """The newest run that says something about the watched step. A GREEN run whose step was skipped chose to
+    skip it (sync.yml force=true ships a code fix with no crawl, 12-18) and is passed over; a red one that
+    skipped it died early and is judged. A run still going is taken as it is. If no run reached the step, the
+    age check on the oldest listed still fires."""
+    for r in runs:
+        if r.get("status") != "completed":
+            return r, None
+        st = steps_of(r)
+        c = next((x.get("conclusion") for x in st if x.get("name") == step_name), None)
+        if r.get("conclusion") == "success" and c == "skipped":
+            continue
+        return r, st
+    return (runs[-1], steps_of(runs[-1])) if runs else (None, None)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--summary", required=True)
@@ -117,7 +133,7 @@ def main() -> int:
     M: dict = {}
 
     for wf, (step, limit) in WATCHED.items():
-        code, data = api("GET", f"/actions/workflows/{wf}/runs?per_page=1&exclude_pull_requests=true")
+        code, data = api("GET", f"/actions/workflows/{wf}/runs?per_page=10&exclude_pull_requests=true")
         if code == 404:
             P.append(f"{wf}: workflow file not found in this repo, coverage was removed")
             continue
@@ -125,14 +141,17 @@ def main() -> int:
             P.append(f"{wf}: could not list runs (HTTP {code}), so its health is unknown")
             continue
         runs = (data or {}).get("workflow_runs") or []
-        run = runs[0] if runs else None
-        steps = None
-        if run and run.get("status") == "completed":
-            c2, jobs = api("GET", f"/actions/runs/{run['id']}/jobs")
+
+        def steps_of(r):
+            c2, jobs = api("GET", f"/actions/runs/{r['id']}/jobs")
             if c2 != 200:
-                P.append(f"{wf}: could not read the job steps of run {run['id']} (HTTP {c2})")
-                continue
-            steps = [s for j in (jobs or {}).get("jobs", []) for s in j.get("steps", [])]
+                raise RuntimeError(f"{wf}: could not read the job steps of run {r['id']} (HTTP {c2})")
+            return [s for j in (jobs or {}).get("jobs", []) for s in j.get("steps", [])]
+        try:
+            run, steps = pick(runs, steps_of, step)
+        except RuntimeError as e:
+            P.append(str(e))
+            continue
         P += judge(wf, step, limit, run, steps, now)
         M[wf] = (f"last run {run['created_at']} {run.get('conclusion')}" if run else "never")
 
