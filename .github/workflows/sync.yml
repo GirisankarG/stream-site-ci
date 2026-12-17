@@ -86,8 +86,11 @@ jobs:
           key: sync-state-${{ github.run_id }}
           restore-keys: sync-state-
 
+      # A forced run ships a code fix: it skips the source entirely. Five forced runs in two hours each crawled
+      # it, and the sixth runner was refused (list page 1: HTTP 403, 12-18 03:47 IST) and deployed nothing.
       - name: New titles, new episodes, their streams and subtitles
         id: sync
+        if: ${{ !inputs.force }}
         working-directory: code
         run: |
           mkdir -p ../state
@@ -105,6 +108,7 @@ jobs:
       # a title's old record when TMDB fails it, and replaces the file whole; a failed run here
       # leaves yesterday's file and never stops the sync.
       - name: Today's popularity, for the home page
+        if: ${{ !inputs.force }}
         continue-on-error: true
         working-directory: code
         env:
