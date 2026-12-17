@@ -85,3 +85,33 @@ def test_every_watched_step_exists_in_its_workflow():
 def test_every_watched_workflow_is_kept_alive():
     """A watched schedule GitHub disables after 60 days is the failure watched for."""
     assert set(W.WATCHED) <= set(W.KEEPALIVE)
+
+
+def _runs_and_steps(*spec):
+    """spec: (conclusion, watched-step conclusion) newest first; returns runs and a steps lookup."""
+    rs, by = [], {}
+    for i, (concl, step) in enumerate(spec):
+        r = {**run(hours_ago=i + 1, conclusion=concl), "id": i}
+        rs.append(r)
+        by[i] = steps(step)
+    return rs, lambda r: by[r["id"]]
+
+
+def test_a_green_run_that_chose_to_skip_is_passed_over():
+    """sync.yml force=true ships a code fix and skips the crawl on purpose (12-18): judge the run before it."""
+    rs, st = _runs_and_steps(("success", "skipped"), ("success", "success"))
+    r, s = W.pick(rs, st, "Build")
+    assert r["id"] == 1 and W.judge("sync.yml", "Build", 50, r, s, NOW) == []
+
+
+def test_a_red_run_that_died_before_its_step_is_still_judged():
+    rs, st = _runs_and_steps(("failure", "skipped"), ("success", "success"))
+    r, s = W.pick(rs, st, "Build")
+    assert r["id"] == 0 and W.judge("sync.yml", "Build", 50, r, s, NOW)
+
+
+def test_a_run_still_going_is_taken_as_it_is():
+    rs, st = _runs_and_steps(("success", "success"))
+    rs[0]["status"] = "in_progress"
+    r, s = W.pick(rs, st, "Build")
+    assert r["id"] == 0 and s is None
