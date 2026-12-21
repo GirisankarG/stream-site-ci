@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BASELINE: 0bd36416591655e7644297825721cda6eab1bd39
+  BASELINE: 9339fee29923fa258db6e4987147f6c69a4bfc68
 
 jobs:
   leak-scan:
