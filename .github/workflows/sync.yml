@@ -38,6 +38,8 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    outputs:
+      crawl: ${{ steps.sync.outcome }}
     steps:
       - uses: actions/checkout@v4
 
@@ -257,3 +259,19 @@ jobs:
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
           ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python scripts/report.py --suite "Daily sync"
+
+  # The source refuses some GitHub runner addresses outright: "list page 1: HTTP 403" on 12-11, 12-17 and 12-23,
+  # while the Dell got 200 and a rerun on a new runner went through. A scheduled run whose crawl fails starts one
+  # more run, which gets a new runner; that run is a dispatch, so it never starts another.
+  retry:
+    needs: sync
+    if: ${{ failure() && github.event_name == 'schedule' && needs.sync.outputs.crawl == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start one more sync on a new runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run sync.yml -R "$GITHUB_REPOSITORY" --ref main
